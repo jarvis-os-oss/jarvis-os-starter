@@ -2,6 +2,12 @@
 
 Nachvollziehbarkeits-Log des taeglichen Abgleichs gegen jarvis-ai-os main. Jeder Eintrag haelt fest, welche Upstream-Commits geprueft und wie sie klassifiziert wurden (auch wenn noch nicht umgesetzt). Erzeugt von scripts (Scotty), nicht manuell.
 
+## 2026-12-24 - Sync-Lauf (upstream main 60fa66328..36e93e4cd)
+
+Geprueft: 30 neue Commits. Nachziehen: 2, bewusst nicht: 0, Entscheidung noetig: 28.
+
+Report an den Betreiber: JA (2 Nachzieh-Kandidat(en) - Freigabe pro Fall beim Betreiber)
+
 ## 2026-12-22 - Sync-Lauf (upstream main eeacb3fb7..60fa66328)
 
 Geprueft: 12 neue Commits. Nachziehen: 3, bewusst nicht: 5, Entscheidung noetig: 4.
