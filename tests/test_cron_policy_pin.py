@@ -5,6 +5,7 @@ Run: python3 -m unittest tests.test_cron_policy_pin -v
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import types
 import unittest
@@ -184,6 +185,11 @@ class TestPin(Base):
         self.create(name="Reminder", provider="own-p")
         self.assertEqual(self.updates[-1][1], {"reasoning_effort": "low"})
 
+    def test_own_endpoint_never_gets_the_policy_provider(self):
+        job = self.create(name="Reminder", base_url="https://llm.example.com/v1")
+        self.assertEqual(self.updates[-1][1], {"reasoning_effort": "low"})
+        self.assertNotIn("provider", job)
+
     def test_no_agent_job_untouched(self):
         self.create(name="Poller", no_agent=True)
         self.assertEqual(self.updates, [])
@@ -234,6 +240,14 @@ class TestModelRules(Base):
         self.assertIsNone(self.pre(action="list", model="premium-9"))
         self.assertIsNone(self.pre(action="create"))
 
+    def test_patterns_ignore_case_on_both_sides(self):
+        for pattern in ("^Premium-", "^premium-", r"^\D+-9$"):
+            for model in ("Premium-9", "premium-9"):
+                self.use(_configured(denied_model_patterns=[pattern]))
+                self.assertEqual(self.pre(action="create", model=model)["action"], "block", (pattern, model))
+                self.use(_configured(allowed_model_patterns=[pattern]))
+                self.assertIsNone(self.pre(action="create", model=model), (pattern, model))
+
     def test_allowed_patterns_are_exclusive(self):
         self.use(_configured(allowed_model_patterns=["^(small|medium|large)-"]))
         self.assertIsNone(self.pre(action="create", model="small-2"))
@@ -283,10 +297,109 @@ class TestFailOpen(Base):
             self.assertEqual(self.create(name="Digest")["model"], "medium-1")
 
 
+class TestProposedJobs(Base):
+    """A proposed job is stored after the confirmation, without a post_tool_call. Runs against a
+    stand-in for tools.cronjob_turn_proposals, the real one is covered below."""
+
+    PROPOSED = json.dumps({"success": True, "proposed": True, "name": "Birthday reminder"})
+
+    def setUp(self):
+        super().setUp()
+        os.environ["HERMES_HOME"] = self.home = os.path.join(self.tmp, "home-a")
+        self.saved_id = "j1"
+        self.proposals = types.ModuleType("tools.cronjob_turn_proposals")
+        self.proposals._save = lambda proposal: self.saved_id
+        tools = types.ModuleType("tools")
+        tools.cronjob_turn_proposals = self.proposals
+        constants = types.ModuleType("hermes_constants")
+        constants.get_hermes_home = lambda: os.environ["HERMES_HOME"]
+        fakes = mock.patch.dict(sys.modules, {
+            "tools": tools, "tools.cronjob_turn_proposals": self.proposals, "hermes_constants": constants})
+        fakes.start()
+        self.addCleanup(fakes.stop)
+        self.unload = []
+        self.store["j1"] = {"id": "j1", "name": "Birthday reminder", "prompt": "x"}
+
+    def register(self, module=None):
+        (module or self.m).register(types.SimpleNamespace(
+            register_hook=lambda name, fn: None, on_unload=self.unload.append))
+
+    def propose(self):
+        self.m._on_post_tool_call(tool_name="cronjob_manage", args={"action": "create"}, result=self.PROPOSED)
+
+    def test_pinned_when_the_confirmed_job_is_saved(self):
+        self.register()
+        self.propose()
+        self.assertEqual(self.updates, [])
+        self.assertEqual(self.proposals._save(object()), "j1")
+        self.assertEqual(self.store["j1"]["model"], "small-1")
+        self.assertEqual([e["event"] for e in self.events()], ["proposed", "pinned"])
+
+    def test_refused_save_pins_nothing(self):
+        self.register()
+        self.saved_id = None
+        self.assertIsNone(self.proposals._save(object()))
+        self.assertEqual((self.updates, self.events()), ([], []))
+
+    def test_pin_error_never_breaks_the_save(self):
+        self.register()
+        self.m._update_job = mock.Mock(side_effect=RuntimeError("boom"))
+        with self.assertLogs(self.m.logger, level="WARNING"):
+            self.assertEqual(self.proposals._save(object()), "j1")
+
+    def test_placeholders_and_kill_switch_apply(self):
+        self.register()
+        self.use(_shipped())
+        with self.assertLogs(self.m.logger, level="WARNING"):
+            self.proposals._save(object())
+        self.use(_configured())
+        os.environ["CRON_POLICY_PIN_DISABLE"] = "1"
+        self.proposals._save(object())
+        self.assertEqual(self.updates, [])
+
+    def test_other_profile_in_the_same_process_is_left_alone(self):
+        self.register()
+        os.environ["HERMES_HOME"] = os.path.join(self.tmp, "home-b")
+        self.assertEqual(self.proposals._save(object()), "j1")
+        self.assertEqual((self.updates, self.events()), ([], []))
+
+    def test_two_profiles_each_use_their_own_plugin(self):
+        self.register()
+        other = _load()
+        other._pin_job = mock.Mock()
+        os.environ["HERMES_HOME"] = os.path.join(self.tmp, "home-b")
+        self.register(other)
+        self.proposals._save(object())
+        other._pin_job.assert_called_once_with("j1")
+        self.assertEqual(self.updates, [])
+
+    def test_reload_pins_once_and_unload_stops(self):
+        self.register()
+        self.register()
+        self.proposals._save(object())
+        self.assertEqual([e["event"] for e in self.events()], ["pinned"])
+        for undo in self.unload:
+            undo()
+        self.store["j1"] = {"id": "j1", "name": "Digest", "prompt": "x"}
+        self.assertEqual(self.proposals._save(object()), "j1")
+        self.assertNotIn("model", self.store["j1"])
+
+    def test_changed_hermes_internals_are_reported(self):
+        del self.proposals._save
+        with self.assertLogs(self.m.logger, level="WARNING"):
+            self.register()
+        with self.assertLogs(self.m.logger, level="WARNING") as logs:
+            self.propose()
+        self.assertIn("not be pinned", logs.output[0])
+        self.assertEqual((self.events()[-1]["event"], self.events()[-1]["name"]),
+                         ("proposal_not_covered", "Birthday reminder"))
+
+
 class TestRegister(Base):
-    def test_hooks(self):
+    def test_hooks_also_without_hermes(self):
         seen = []
-        self.m.register(types.SimpleNamespace(register_hook=lambda name, fn: seen.append(name)))
+        with mock.patch.dict(sys.modules, {"tools": None, "tools.cronjob_turn_proposals": None}):
+            self.m.register(types.SimpleNamespace(register_hook=lambda name, fn: seen.append(name)))
         self.assertEqual(seen, ["pre_tool_call", "post_tool_call"])
 
 
@@ -306,6 +419,38 @@ class TestRealCronStore(Base):
             stored = jobs.get_job(job["id"])
         self.assertEqual((stored["model"], stored["provider"], stored["reasoning_effort"]),
                          ("small-1", "test-provider", "low"))
+
+    def test_proposed_job_is_pinned_after_the_real_save(self):
+        """The way of a proposal: real create handler, proposed_result, hook, confirmation, _save."""
+        try:
+            from cron import jobs
+            from tools import cronjob_consent, cronjob_tools, cronjob_turn_proposals as proposals
+        except Exception:
+            self.skipTest("hermes tools package not importable in this interpreter")
+        os.environ["HERMES_HOME"] = self.tmp
+        fresh, undo = _load(), []
+        args = {"action": "create", "name": "Water nudge", "prompt": "drink water", "schedule": "0 11 * * 1-5"}
+        turn = proposals.TurnProposals()
+        original = proposals._save
+        self.addCleanup(setattr, proposals, "_save", original)
+        with jobs.use_cron_store(self.tmp), \
+                mock.patch.object(cronjob_consent, "_skip_reason", return_value=None), \
+                mock.patch.object(cronjob_consent, "_refuse_unwatched"):
+            fresh.register(types.SimpleNamespace(register_hook=lambda *a: None, on_unload=undo.append))
+            token = proposals._turn.set(turn)
+            try:
+                result = cronjob_tools._cronjob_handler(args)
+            finally:
+                proposals._turn.reset(token)
+            self.assertTrue(json.loads(result).get("proposed"), result)
+            self.assertNotIn("job_id", json.loads(result))
+            fresh._on_post_tool_call(tool_name="cronjob_manage", args=args, result=result)
+            self.assertEqual(jobs.load_jobs(), [])
+            job_id = proposals._save(turn.proposals[0])
+            stored = jobs.get_job(job_id)
+        self.assertEqual((stored["model"], stored["provider"], stored["reasoning_effort"]),
+                         ("small-1", "test-provider", "low"))
+        self.assertEqual([e["event"] for e in self.events()], ["proposed", "pinned"])
 
 
 if __name__ == "__main__":

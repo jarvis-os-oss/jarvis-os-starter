@@ -3,7 +3,9 @@ version: "1.0.0"
 description: >
   Pins new cron jobs to a model, provider and reasoning effort from policy.json
   (classes A/B/C). The cronjob_manage tool does not accept these fields, so a
-  post_tool_call hook fills the gaps in the stored job right after creation. An
+  post_tool_call hook fills the gaps in the stored job right after creation. Jobs
+  the agent only proposes are pinned when they are stored after the confirmation,
+  through an in-memory wrapper around an internal Hermes function. An
   optional pre_tool_call hook blocks models the policy rules out. Fail-open: job
   creation never fails because of a policy or plugin error. Kill switch
   CRON_POLICY_PIN_DISABLE=1. Opt-in: inactive until listed in plugins.enabled

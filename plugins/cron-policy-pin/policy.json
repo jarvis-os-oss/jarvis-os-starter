@@ -9,7 +9,7 @@
   },
   "default_class": "B",
 
-  "_comment_models": "Optional regex rules on the lower-cased model ID a caller sets explicitly. Empty = no restriction. If allowed is not empty, everything else is blocked.",
+  "_comment_models": "Optional regex rules, case-insensitive, on the model ID a caller sets explicitly. Empty = no restriction. If allowed is not empty, everything else is blocked.",
   "allowed_model_patterns": [],
   "denied_model_patterns": [],
 

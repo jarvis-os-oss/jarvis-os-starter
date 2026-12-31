@@ -8,7 +8,7 @@ and reasoning effort from one policy file.
 Ships as a plugin directory (`plugins/cron-policy-pin/`). It is off by default,
 twice: Hermes loads it only when the operator lists it in `plugins.enabled`, and
 as long as `policy.json` contains a `REPLACE_WITH_*` placeholder it neither pins
-nor blocks anything and only logs a hint. No upstream patch, stdlib only.
+nor blocks anything and only logs a hint. No upstream file is changed, stdlib only.
 
 ## Flow
 
@@ -16,8 +16,23 @@ nor blocks anything and only logs a hint. No upstream patch, stdlib only.
    accept `model`, `provider` or `reasoning_effort`.
 2. The hook `post_tool_call` reads the new job from the store, assigns a class
    and fills the missing fields. Values that are already set stay. Model and
-   provider are only filled together, never one next to a foreign other.
+   provider are only filled together, never one next to a foreign other. A job
+   with its own `base_url` gets neither, only the reasoning effort.
 3. Script jobs (`no_agent`) are skipped.
+
+### Jobs the agent only proposes
+
+If the user did not ask for the job, Hermes only proposes it: the tool result says
+`proposed` and has no `job_id`. The job is stored after the user confirms the card,
+and no hook fires for that. The plugin logs `proposed` and wraps the Hermes function
+that stores confirmed jobs (`_save` in `tools/cronjob_turn_proposals.py`) in memory,
+so the job is pinned right after it is stored. This works per profile, also when
+one gateway serves several.
+
+That function is internal to Hermes. If a new release renames or moves it, everything
+else keeps working, but confirmed proposals stay unpinned. The plugin then logs
+`proposal_not_covered` for each proposal. Look for that event whenever you install
+a new release.
 
 ## Classes
 
@@ -39,9 +54,9 @@ Edit `plugins/cron-policy-pin/policy.json`:
 1. Replace all `REPLACE_WITH_*` placeholders with your provider and model IDs.
 2. Adjust the keyword lists.
 3. Optional: `allowed_model_patterns` and `denied_model_patterns` (regex on the
-   lower-cased model ID). Both ship empty, so no model is blocked. They apply to
-   a model named in a `cronjob_manage` call. A stored job outside the rules is
-   logged as `violation` and not changed.
+   model ID, case-insensitive). Both ship empty, so no model is blocked. They apply to
+   a model named in a `cronjob_manage` call (see Limits). A stored job outside the
+   rules is logged as `violation` and not changed.
 
 | Variable | Meaning |
 | --- | --- |
@@ -65,6 +80,12 @@ their model.
 
 - Jobs created through the `hermes cron` CLI or a dashboard are not covered,
   because no tool call takes place. Existing jobs are not changed either.
+- `cronjob_manage` does not pass `model` on. The block therefore only catches a
+  parameter that would have no effect anyway.
+- A later `cronjob_manage` update with `pinned=false` removes model and provider
+  again. The plugin only acts on new jobs and does not put them back.
+- The confirmation card is shown before the job is pinned, so it names the model
+  from before, not the one from the policy.
 - The classes are a keyword heuristic. When in doubt a job lands in B.
 - A broken policy file or a store error leaves the job as created and writes a
   warning (fail-open).

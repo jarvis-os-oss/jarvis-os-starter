@@ -1,15 +1,20 @@
 """cron-policy-pin: pins new cron jobs to the model your policy assigns to them.
 
-HOW IT WORKS (no upstream patch, stdlib only)
+HOW IT WORKS (no upstream file is changed, stdlib only)
 The cronjob_manage tool does not pass model, provider or reasoning_effort on to the
 cron store, so changing the tool arguments would have no effect. Instead:
 * post_tool_call: after a successful create, read the job_id from the result and fill
   the MISSING fields of the stored job through cron.jobs.update_job.
+* Proposed jobs: a job the agent only suggests is stored later, once the user confirms it,
+  and Hermes fires no hook for that. register() therefore wraps the function that stores it
+  (tools.cronjob_turn_proposals._save) in memory and pins right after it. That function is
+  internal to Hermes: if a release renames it, proposals are logged as proposal_not_covered.
 * pre_tool_call: block create/update when the caller names a model that
   allowed_model_patterns / denied_model_patterns in policy.json rule out.
 
 RULES
-* Values that are already set stay. Model and provider are only filled as a pair.
+* Values that are already set stay. Model and provider are only filled as a pair, and never
+  for a job with its own base_url.
 * Script jobs (no_agent) are never touched.
 * A placeholder left in policy.json: no pin, no block, only a hint in the log.
 * Fail-open: a broken policy or an error in a hook never makes job creation fail.
@@ -19,18 +24,20 @@ RULES
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
 _TOOL = "cronjob_manage"
 _DEFAULT_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "policy.json")
 _PLACEHOLDER = "REPLACE_WITH_"
+_WRAPPED = "_cron_policy_pin_homes"
 
 
 class ConfigError(Exception):
@@ -88,13 +95,13 @@ def has_placeholders(cfg: Dict[str, Any]) -> bool:
 
 def model_violation(cfg: Dict[str, Any], model: Any) -> Optional[str]:
     """None if the model is fine, otherwise a short reason."""
-    m = str(model or "").strip().lower()
+    m = str(model or "").strip()
     if not m:
         return None
-    if any(re.search(p, m) for p in cfg["denied_model_patterns"]):
+    if any(re.search(p, m, re.IGNORECASE) for p in cfg["denied_model_patterns"]):
         return "denied"
     allowed = cfg["allowed_model_patterns"]
-    if allowed and not any(re.search(p, m) for p in allowed):
+    if allowed and not any(re.search(p, m, re.IGNORECASE) for p in allowed):
         return "not_allowed"
     return None
 
@@ -139,27 +146,28 @@ def classify(cfg: Dict[str, Any], job: Dict[str, Any]) -> Tuple[Optional[str], s
 
 
 def missing_fields(cfg: Dict[str, Any], cls: str, job: Dict[str, Any]) -> Dict[str, str]:
-    """The fields to fill. Model and provider only together, so that a policy provider never
-    ends up next to a foreign model."""
+    """The fields to fill. Model and provider only together and not for a job with its own
+    base_url, so that a policy provider never ends up next to a foreign model or endpoint."""
     target = cfg["classes"][cls]
     updates: Dict[str, str] = {}
-    if not job.get("model") and not job.get("provider"):
+    if not any(job.get(f) for f in ("model", "provider", "base_url")):
         updates.update(model=target["model"], provider=cfg["provider"])
     if not job.get("reasoning_effort"):
         updates["reasoning_effort"] = target["reasoning_effort"]
     return updates
 
 
-def _log_path() -> str:
-    path = os.environ.get("CRON_POLICY_PIN_LOG")
-    if path:
-        return path
+def _home() -> str:
+    """Home of the active profile: one process can serve several."""
     try:
         from hermes_constants import get_hermes_home
-        home = str(get_hermes_home())
+        return str(get_hermes_home())
     except ImportError:
-        home = os.path.expanduser(os.environ.get("HERMES_HOME") or "~/.hermes")
-    return os.path.join(home, "logs", "cron_policy_pin.log")
+        return os.path.expanduser(os.environ.get("HERMES_HOME") or "~/.hermes")
+
+
+def _log_path() -> str:
+    return os.environ.get("CRON_POLICY_PIN_LOG") or os.path.join(_home(), "logs", "cron_policy_pin.log")
 
 
 def _log(event: str, **fields: Any) -> None:
@@ -207,23 +215,35 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> Option
         return None
 
 
-def _created_job_id(result: Any) -> Optional[str]:
+def _successful(result: Any) -> Dict[str, Any]:
+    """The tool result as a dict, empty unless the call succeeded."""
     if isinstance(result, str):
         try:
             result = json.loads(result)
         except ValueError:
-            return None
-    if not isinstance(result, dict) or not result.get("success") or not result.get("job_id"):
-        return None
-    return str(result["job_id"])
+            return {}
+    return result if isinstance(result, dict) and result.get("success") else {}
 
 
 def _on_post_tool_call(tool_name: str = "", args: Any = None, result: Any = None, **_: Any) -> None:
-    """After a successful create: fill the missing fields. Never raises."""
+    """After a successful create: pin the job, or note a proposal that is stored later."""
     if tool_name != _TOOL or _disabled() or not isinstance(args, dict) or args.get("action") != "create":
         return
-    job_id = _created_job_id(result)
-    if job_id is None:
+    created = _successful(result)
+    if created.get("job_id"):
+        _pin_job(str(created["job_id"]))
+    elif created.get("proposed"):
+        name = str(created.get("name") or "")[:80]
+        if _covers_proposals():
+            _log("proposed", name=name)
+        else:
+            logger.warning("cron-policy-pin: proposed job %r will not be pinned when it is saved", name)
+            _log("proposal_not_covered", name=name)
+
+
+def _pin_job(job_id: str) -> None:
+    """Fill the missing fields of a stored job. Never raises."""
+    if _disabled():
         return
     try:
         cfg = load_config()
@@ -257,10 +277,67 @@ def _on_post_tool_call(tool_name: str = "", args: Any = None, result: Any = None
         logger.warning("cron-policy-pin: policy invalid, job %s not pinned: %s", job_id, exc)
         _log("config_error", job_id=job_id, error=str(exc)[:200])
     except Exception as exc:
-        logger.warning("cron-policy-pin: post hook error, fail-open: %s", exc)
+        logger.warning("cron-policy-pin: job %s not pinned, fail-open: %s", job_id, exc)
         _log("error", job_id=job_id, error=str(exc)[:200])
+
+
+def _home_key() -> str:
+    return os.path.realpath(_home())
+
+
+def _covers_proposals() -> bool:
+    """True when the function that stores confirmed proposals is wrapped for this profile."""
+    try:
+        from tools import cronjob_turn_proposals as proposals
+        return _home_key() in getattr(proposals._save, _WRAPPED, {})
+    except Exception:
+        return False
+
+
+def _wrap_proposal_save() -> Optional[Callable[[], None]]:
+    """Pin confirmed proposals of this profile right after Hermes stored them. Returns the undo.
+
+    The wrapper exists once per process and finds the plugin of the active profile by its home,
+    so a profile without the plugin is left alone and a reload does not stack wrappers."""
+    try:
+        from tools import cronjob_turn_proposals as proposals
+    except ImportError:  # no Hermes, or a release that stores every job inside the tool call
+        logger.debug("cron-policy-pin: this Hermes has no proposed cron jobs")
+        return None
+    try:
+        original = proposals._save
+        homes: Optional[Dict[str, Callable[[str], None]]] = getattr(original, _WRAPPED, None)
+        if homes is None:
+            homes = {}
+
+            @functools.wraps(original)
+            def save(*args: Any, **kwargs: Any) -> Any:
+                job_id = original(*args, **kwargs)
+                try:
+                    pin = homes.get(_home_key())
+                    if job_id and pin:
+                        pin(str(job_id))
+                except Exception as exc:
+                    logger.warning("cron-policy-pin: proposed job not pinned, fail-open: %s", exc)
+                return job_id
+
+            setattr(save, _WRAPPED, homes)
+            proposals._save = save
+        home, pin_job = _home_key(), _pin_job
+        homes[home] = pin_job
+    except Exception as exc:
+        logger.warning("cron-policy-pin: proposed cron jobs will not be pinned: %s", exc)
+        return None
+
+    def undo() -> None:
+        if homes.get(home) is pin_job:
+            del homes[home]
+    return undo
 
 
 def register(ctx) -> None:
     ctx.register_hook("pre_tool_call", _on_pre_tool_call)
     ctx.register_hook("post_tool_call", _on_post_tool_call)
+    undo = _wrap_proposal_save()
+    if undo is not None and hasattr(ctx, "on_unload"):
+        ctx.on_unload(undo)
