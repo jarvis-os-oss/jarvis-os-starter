@@ -1,0 +1,33 @@
+{
+  "_comment": "Model policy for new cron jobs. Replace every REPLACE_WITH_* placeholder: as long as one is left, the plugin neither pins nor blocks anything and only logs a hint. Classes: A = simple reminders, B = text work and monitors (default), C = heavy work. Keywords match at the start of a word, case-insensitive. The lists are English examples: add words in the language of your job names.",
+
+  "provider": "REPLACE_WITH_PROVIDER",
+  "classes": {
+    "A": { "model": "REPLACE_WITH_CHEAP_MODEL", "reasoning_effort": "low" },
+    "B": { "model": "REPLACE_WITH_STANDARD_MODEL", "reasoning_effort": "low" },
+    "C": { "model": "REPLACE_WITH_STRONG_MODEL", "reasoning_effort": "medium" }
+  },
+  "default_class": "B",
+
+  "_comment_models": "Optional regex rules on the lower-cased model ID a caller sets explicitly. Empty = no restriction. If allowed is not empty, everything else is blocked.",
+  "allowed_model_patterns": [],
+  "denied_model_patterns": [],
+
+  "keywords": {
+    "A": ["reminder", "remind", "nudge", "birthday"],
+    "B": ["briefing", "digest", "research", "summary", "monitor", "report", "newsletter"],
+    "C": ["code", "review", "legal", "contract", "tax", "finance", "financial", "portfolio",
+          "investment", "strategy", "infra", "security", "backup", "restore", "deploy",
+          "docker", "refactor", "audit"]
+  },
+
+  "_comment_risk": "A risk word in name or prompt lifts a job out of class A: a missed alert costs more than the cheap model saves.",
+  "risk": ["mail", "email", "inbox", "message", "priority", "alarm", "alert", "invoice",
+           "account", "payment", "transfer", "gateway", "uptime", "error", "failure", "outage",
+           "incident", "escalation", "approval", "password"],
+
+  "_comment_monitor": "A job with one of these words in its name goes to class C only for a C word in the name, not for one in the prompt (for example a guardrail that says 'never deploy').",
+  "monitor_name_words": ["monitor", "digest", "briefing", "approval"],
+
+  "a_max_prompt_chars": 800
+}
