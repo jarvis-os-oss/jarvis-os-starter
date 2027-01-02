@@ -1,21 +1,12 @@
 {
   "tracked_repo": "jarvis-os-oss/jarvis-os-starter",
   "tracked_branch": "main",
-  "last_checked_sha": "ee36078f342305726ba2cc854f82ccaef006db43",
-  "last_checked_at": "2027-01-01T06:02:52Z",
-  "last_run_at": "2027-01-01T06:02:52Z",
-  "runs": 76,
+  "last_checked_sha": "71a74ad70fb6eda2af7fd91ab6b5e98f81ebb63f",
+  "last_checked_at": "2027-01-02T06:02:26Z",
+  "last_run_at": "2027-01-02T06:02:26Z",
+  "runs": 77,
   "note": "Versionsmanagement-Anker: letzter gegen das getrackte Upstream-Repo gepruefter Commit. Wird bei jedem Sync-Lauf fortgeschrieben. Neutraler Platzhalter-Seed - reale Werte entstehen erst zur Laufzeit in der jeweiligen Instanz.",
   "history": [
-    {
-      "checked_at": "2026-11-01T06:02:12Z",
-      "from_sha": "a18be732614542ed6a56759820c9b983b208fa37",
-      "to_sha": "cd18561b6b0dd87e7b5232e6b79561fc93366e63",
-      "new_commits": 1,
-      "nachziehen": 0,
-      "nicht": 1,
-      "entscheidung": 0
-    },
     {
       "checked_at": "2026-11-02T06:02:50Z",
       "from_sha": "cd18561b6b0dd87e7b5232e6b79561fc93366e63",
@@ -366,6 +357,15 @@
       "nachziehen": 0,
       "nicht": 4,
       "entscheidung": 9
+    },
+    {
+      "checked_at": "2027-01-02T06:02:26Z",
+      "from_sha": "ee36078f342305726ba2cc854f82ccaef006db43",
+      "to_sha": "71a74ad70fb6eda2af7fd91ab6b5e98f81ebb63f",
+      "new_commits": 64,
+      "nachziehen": 0,
+      "nicht": 17,
+      "entscheidung": 47
     }
   ]
 }
